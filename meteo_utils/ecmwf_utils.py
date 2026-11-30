@@ -31,6 +31,8 @@ TDEW_LAPSE_RATE = 2e-3  # K m-1
 
 SZA_THRESHOLD_CORRECTION = 75
 TCWV_MIDLATITUDE_SUMMER = 2.85
+# Scale height of the water vapour exponential profile (m), typically 1.5-2.5 km
+WATER_VAPOUR_SCALE_HEIGHT = 2000.
 RURAL_AOT_25KM = 0.2
 # Table 8.3 Roughness lengths for momentum and heat associated with high
 # and low vegetation types.
@@ -246,7 +248,7 @@ def get_ECMWF_data(ecmwf_data_file,
                                                       afterI, frac)
                 z /= GRAVITY
             else:
-                _, _, _, _, extent, _ = gu.raster_info('NETCDF:"' + ecmwf_data_file + '":t2m')
+                _, _, _, _, extent, _ = gu.raster_info(_netcdf_subdataset(ecmwf_data_file, "t2m"))
                 outDs = gdal.Warp("",
                                   elev_file,
                                   format="MEM",
@@ -279,7 +281,7 @@ def get_ECMWF_data(ecmwf_data_file,
                 z /= GRAVITY
             else:
                 _, _, _, _, extent, _ = gu.raster_info(
-                    'NETCDF:"' + ecmwf_data_file + '":t2m')
+                    _netcdf_subdataset(ecmwf_data_file, "t2m"))
                 outDs = gdal.Warp("",
                                   elev_file,
                                   format="MEM",
@@ -321,12 +323,12 @@ def get_ECMWF_data(ecmwf_data_file,
             else:
                 ws = _ECMWFRespampleData(ws, gt, proj, template_file=elev_file)
                 if "sr" in xds.variables:
-                    z_0M, gt, proj = _getECMWFTempInterpData(ecmwf_data_file, "sr",
+                    z_0M, gt, proj = _getECMWFTempInterpData(xds, "sr",
                                                              beforeI, afterI,
                                                              frac)
                     z_0M = _ECMWFRespampleData(z_0M, gt, proj, template_file=elev_file)
                 elif "fsr" in xds.variables:
-                    z_0M, gt, proj = _getECMWFTempInterpData(ecmwf_data_file, "fsr",
+                    z_0M, gt, proj = _getECMWFTempInterpData(xds, "fsr",
                                                              beforeI, afterI,
                                                              frac)
                     z_0M = _ECMWFRespampleData(z_0M, gt, proj, template_file=elev_file)
@@ -349,7 +351,7 @@ def get_ECMWF_data(ecmwf_data_file,
 
             else:
                 proj, _, _, _, extent, _ = gu.raster_info(
-                    'NETCDF:"' + ecmwf_data_file + '":t2m')
+                    _netcdf_subdataset(ecmwf_data_file, "t2m"))
                 outDs = gdal.Warp("",
                                   elev_file,
                                   format="MEM",
@@ -369,7 +371,7 @@ def get_ECMWF_data(ecmwf_data_file,
             t0 = _ECMWFRespampleData(t0, gt, proj, template_file=elev_file)
             # Convert pressure from pascals to mb
             sp = _ECMWFRespampleData(sp, gt, proj, template_file=elev_file)
-            # Calcultate pressure at 0m datum height
+            # Calculate pressure at the DEM elevation
             sp = calc_pressure_height(sp, t0, elev_data, z_0=z)
             data = calc_pressure_mb(sp)
 
@@ -423,7 +425,7 @@ def get_ECMWF_data(ecmwf_data_file,
 
             else:
                 proj, _, _, _, extent, _ = gu.raster_info(
-                    'NETCDF:"' + ecmwf_data_file + '":t2m')
+                    _netcdf_subdataset(ecmwf_data_file, "t2m"))
                 outDs = gdal.Warp("",
                                   elev_file,
                                   format="MEM",
@@ -434,13 +436,13 @@ def get_ECMWF_data(ecmwf_data_file,
                                   resampleAlg="average")
                 z = outDs.GetRasterBand(1).ReadAsArray()
                 z = _ECMWFRespampleData(z, gt, proj, template_file=elev_file,
-                                        resampleAlg="bilinear")
+                                        resample_alg="bilinear")
                 del outDs
 
             sp, _, _ = _getECMWFTempInterpData(xds, "sp",
                                                beforeI, afterI, frac)
             sp = _ECMWFRespampleData(sp, gt, proj, template_file=elev_file)
-            # Calcultate pressure at 0m datum height
+            # Calculate pressure at the DEM elevation
             sp = calc_pressure_height(sp, t, elev_data, z_0=z)
             sp = calc_pressure_mb(sp)
             if "tcwv" in xds.variables:
@@ -456,7 +458,16 @@ def get_ECMWF_data(ecmwf_data_file,
                 tcwv = calc_tcwv_cm(tcwv)
                 tcwv = _ECMWFRespampleData(tcwv, gtaot, projaot, elev_file)
             else:
-                tcwv = np.full_like(t, TCWV_MIDLATITUDE_SUMMER)
+                tcwv = None
+
+            # Reduce the water vapour column to the DEM elevation. ECMWF
+            # columns refer to the model orography z; the climatological
+            # default refers to sea level
+            if tcwv is None:
+                tcwv = calc_tcwv_height(np.full_like(t, TCWV_MIDLATITUDE_SUMMER),
+                                        elev_data, z_0=0.)
+            else:
+                tcwv = calc_tcwv_height(tcwv, elev_data, z_0=z)
 
             if "aod550" in xds.variables:
                 aot550, gtaot, projaot = _getECMWFTempInterpData(
@@ -625,6 +636,41 @@ def calc_sp1_sp0(t_0, z_1, z_0=0):
     return sp1_sp0
 
 
+def calc_tcwv_height(tcwv_0, z_1, z_0=0.0,
+                     scale_height=WATER_VAPOUR_SCALE_HEIGHT):
+    """Total column water vapour above z_1 given the column above z_0
+
+    Assumes an exponential decrease of water vapour density with height
+    (typical water vapour scale height 1.5-2.5 km).
+
+    Parameters
+    ----------
+    tcwv_0 : float or array_like
+        Total column water vapour above the reference elevation z_0
+    z_1 : float or array_like
+        Target elevation (m)
+    z_0 : float or array_like, optional
+        Reference elevation (m), e.g. ERA5 orography
+    scale_height : float, optional
+        Water vapour scale height (m)
+
+    Returns
+    -------
+    tcwv_1 : float or array_like
+        Total column water vapour above z_1, same units as tcwv_0
+    """
+    return tcwv_0 * np.exp(-(z_1 - z_0) / scale_height)
+
+
+def _netcdf_subdataset(ecmwf_data_file, var_name):
+    """GDAL NetCDF subdataset name, only valid for a NetCDF file on disk"""
+    if isinstance(ecmwf_data_file, (xr.Dataset, xr.DataArray)):
+        raise ValueError("The ECMWF dataset lacks geopotential ('z'), which is "
+                         "required when an xarray object is given instead "
+                         "of a NetCDF file")
+    return 'NETCDF:"' + str(ecmwf_data_file) + '":' + var_name
+
+
 def calc_vapour_pressure(td):
     # output in mb
     td = td - 273.15
@@ -679,7 +725,7 @@ def calc_solar_irradiance(aot_filename,
                           sza_filename,
                           elev_filename):
     # Get DOY from SZA filename
-    match = re.search("S3_(\d{4})(\d{2})(\d{2})T\d{6}_.*\.tif", sza_filename)
+    match = re.search(r"S3_(\d{4})(\d{2})(\d{2})T\d{6}_.*\.tif", sza_filename)
     year = match.group(1)
     month = match.group(2)
     day = match.group(3)
@@ -694,7 +740,7 @@ def calc_solar_irradiance(aot_filename,
     ta = gu.raster_data(ta_filename)
     ea = gu.raster_data(ea_filename)
 
-    # Calculate S_dn using Ineichen equaiton
+    # Calculate clear-sky S_dn (REST2 by default). p must be at the DEM elevation
     sdn = solar.calc_global_horizontal_radiance_clear_sky(doy, sza, aot, tcwv, p,
                                                           ta, altitude=elev)
     return sdn
@@ -1154,7 +1200,15 @@ def correct_solar_irradiance(doy,
                              saa=None,
                              lon=None,
                              svf=1):
+    """Downscale ECMWF global irradiance to the DEM using a clear-sky model
+
+    The cloudiness factor is computed at the ECMWF grid, where `press` and
+    `tcwv` refer to the model orography `z_0`. At the DEM resolution pressure
+    and the water vapour column are brought to the DEM elevation before
+    computing clear-sky irradiance.
+    """
     out_proj, out_gt = gu.raster_info(elev_file)[:2]
+    sza_coarse_shape = np.shape(sza)
     if aot550 is None:
         aot550 = np.full(sza.shape, 0.2)
     if tcwv is None:
@@ -1180,6 +1234,12 @@ def correct_solar_irradiance(doy,
         press = _ECMWFRespampleData(press, gt, proj, elev_file)
         t = _ECMWFRespampleData(t, gt, proj, elev_file)
         ea = _ECMWFRespampleData(ea, gt, proj, elev_file)
+        # Coarse-grid pressure and water vapour column refer to the ECMWF
+        # orography z_0: bring them to the DEM elevation z_1
+        z_0_hr = _ECMWFRespampleData(np.broadcast_to(z_0, sza_coarse_shape).astype(float),
+                                     gt, proj, elev_file, resample_alg="bilinear")
+        press = calc_pressure_height(press, t, z_1, z_0=z_0_hr)
+        tcwv = calc_tcwv_height(tcwv, z_1, z_0=z_0_hr)
 
         fci_cl = _ECMWFRespampleData(fci_cl, gt, proj, elev_file)
         fci_cl = np.clip(fci_cl, 0., 1)
