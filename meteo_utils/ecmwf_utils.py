@@ -967,31 +967,62 @@ def _getECMWFSolarData(xds,
 
 
 def _bracketing_dates(date_list, target_date):
-    date_list = list(date_list)
-    target_date = np.datetime64(target_date)
+    """Find the time steps bracketing ``target_date``.
+
+    Returns ``(before, after, frac)``: positional indices of the last time
+    step <= target and the first time step >= target, and the weight to apply
+    to ``before`` in a linear interpolation
+    (``data[before] * frac + data[after] * (1 - frac)``).
+
+    If ``target_date`` falls exactly on a time step, ``frac`` is 1 and
+    ``after`` is the next *later* time step (needed by the callers that
+    difference accumulated fields), or ``before`` itself if there is none.
+    Repeated timestamps always resolve to their first occurrence, so a
+    duplicated time step is never returned as ``after``. Targets outside the
+    time range are clamped to the first/last time step, as before.
+    """
     try:
-        before = [x for x in date_list if (target_date - x) >= 0]
-        if len(before) > 0:
-            before = max(before)
-        else:
-            before = date_list[0]
-
-        after = [x for x in date_list if (target_date - x) <= 0]
-        if len(after) > 0:
-            after = min(after)
-        else:
-            after = date_list[-1]
-
-    except ValueError as e:
+        dates = pd.to_datetime(np.asarray(date_list).ravel())
+        if dates.tz is not None:
+            dates = dates.tz_convert("UTC").tz_localize(None)
+        target = pd.Timestamp(target_date)
+        if target.tzinfo is not None:
+            target = target.tz_convert("UTC").tz_localize(None)
+        dates = dates.values
+        target = target.to_datetime64()
+        if dates.size == 0 or np.isnat(target):
+            raise ValueError("Empty date list or invalid target date")
+    except (ValueError, TypeError) as e:
         print(e)
         return None, None, np.nan
-    if before == after:
-        frac = 1
-        before = date_list.index(before)
-        after = before + 1
+
+    valid = ~np.isnat(dates)
+    if not valid.any():
+        print("All dates are NaT")
+        return None, None, np.nan
+
+    def first_index(value):
+        # First occurrence of a given timestamp
+        return int(np.flatnonzero(dates == value)[0])
+
+    earlier = valid & (dates <= target)
+    later = valid & (dates >= target)
+    before_date = dates[earlier].max() if earlier.any() else dates[valid].min()
+    after_date = dates[later].min() if later.any() else dates[valid].max()
+
+    if before_date == after_date:
+        # Exact match (or target outside the time range): take the next
+        # strictly later time step as ``after``, skipping duplicates
+        frac = 1.
+        before = first_index(before_date)
+        next_dates = valid & (dates > before_date)
+        if next_dates.any():
+            after = first_index(dates[next_dates].min())
+        else:
+            after = before
     else:
-        frac = float((after - target_date)) / float((after - before))
-        before, after = date_list.index(before), date_list.index(after)
+        frac = float((after_date - target) / (after_date - before_date))
+        before, after = first_index(before_date), first_index(after_date)
     return before, after, frac
 
 
