@@ -270,7 +270,69 @@ def get_ECMWF_data(ecmwf_data_file,
             data = calc_air_temperature_blending_height(t2m,
                                                         elev_data + z_bh,
                                                         z_0=z + 2)
+        elif field == "TA2":
+            t2m, gt, proj = _getECMWFTempInterpData(xds, "t2m",
+                                                    beforeI, afterI, frac)
+            if "z" in xds.variables:
+                # Get geopotential height at which Ta is calculated
+                z, gt, proj = _getECMWFTempInterpData(xds, "z", beforeI,
+                                                      afterI, frac)
+                z /= GRAVITY
+            else:
+                _, _, _, _, extent, _ = gu.raster_info(_netcdf_subdataset(ecmwf_data_file, "t2m"))
+                outDs = gdal.Warp("",
+                                  elev_file,
+                                  format="MEM",
+                                  dstSRS=proj,
+                                  xRes=gt[1],
+                                  yRes=gt[5],
+                                  outputBounds=extent,
+                                  resampleAlg="average")
+                z = outDs.GetRasterBand(1).ReadAsArray()
+                del outDs
 
+            sp, gt, proj = _getECMWFTempInterpData(xds, "sp",
+                                                   beforeI, afterI, frac)
+            # Resample dataset and calculate actual blending height temperature based on input
+            # elevation data
+            z = _ECMWFRespampleData(z, gt, proj, template_file=elev_file,
+                                    resample_alg="bilinear")
+            t2m = _ECMWFRespampleData(t2m, gt, proj, template_file=elev_file)
+            data = calc_air_temperature_blending_height(t2m,
+                                                        elev_data + 2,
+                                                        z_0=z + 2)
+
+        elif field == "TA100":
+            t2m, gt, proj = _getECMWFTempInterpData(xds, "t2m",
+                                                    beforeI, afterI, frac)
+            if "z" in xds.variables:
+                # Get geopotential height at which Ta is calculated
+                z, gt, proj = _getECMWFTempInterpData(xds, "z", beforeI,
+                                                      afterI, frac)
+                z /= GRAVITY
+            else:
+                _, _, _, _, extent, _ = gu.raster_info(_netcdf_subdataset(ecmwf_data_file, "t2m"))
+                outDs = gdal.Warp("",
+                                  elev_file,
+                                  format="MEM",
+                                  dstSRS=proj,
+                                  xRes=gt[1],
+                                  yRes=gt[5],
+                                  outputBounds=extent,
+                                  resampleAlg="average")
+                z = outDs.GetRasterBand(1).ReadAsArray()
+                del outDs
+
+            sp, gt, proj = _getECMWFTempInterpData(xds, "sp",
+                                                   beforeI, afterI, frac)
+            # Resample dataset and calculate actual blending height temperature based on input
+            # elevation data
+            z = _ECMWFRespampleData(z, gt, proj, template_file=elev_file,
+                                    resample_alg="bilinear")
+            t2m = _ECMWFRespampleData(t2m, gt, proj, template_file=elev_file)
+            data = calc_air_temperature_blending_height(t2m,
+                                                        elev_data + 100,
+                                                        z_0=z + 2)
         elif field == "EA":
             d2m, gt, proj = _getECMWFTempInterpData(xds, "d2m",
                                                     beforeI, afterI, frac)
@@ -337,6 +399,50 @@ def get_ECMWF_data(ecmwf_data_file,
                     z_0M = np.full_like(ws, 0.25)
                 # Calculate wind speed at blending height.
                 data = calc_windspeed_blending_height(ws, z_0M, z_bh)
+        elif field == "WS10":
+            u10, gt, proj = _getECMWFTempInterpData(xds, "u10",
+                                                     beforeI, afterI, frac)
+            v10, gt, proj = _getECMWFTempInterpData(xds, "v10",
+                                                     beforeI, afterI, frac)
+            # Combine the two components of wind speed and calculate speed at blending height
+            data = calc_wind_speed(u10, v10)
+
+        elif field == "WS100":
+            if "u100" in xds.variables and "v100" in xds.variables:
+                u100, gt, proj = _getECMWFTempInterpData(xds, "u100",
+                                                         beforeI, afterI, frac)
+                v100, gt, proj = _getECMWFTempInterpData(xds, "v100",
+                                                         beforeI, afterI, frac)
+                # Combine the two components of wind speed and calculate speed at blending height
+                ws = calc_wind_speed(u100, v100)
+                z_u = 100
+            else:
+                u10, gt, proj = _getECMWFTempInterpData(xds, "u10",
+                                                         beforeI, afterI, frac)
+                v10, gt, proj = _getECMWFTempInterpData(xds, "v10",
+                                                         beforeI, afterI, frac)
+                # Combine the two components of wind speed and calculate speed at blending height
+                ws = calc_wind_speed(u10, v10)
+                z_u = 10
+            if 100 == z_u:
+                data = _ECMWFRespampleData(ws, gt, proj, template_file=elev_file)
+            else:
+                ws = _ECMWFRespampleData(ws, gt, proj, template_file=elev_file)
+                if "sr" in xds.variables:
+                    z_0M, gt, proj = _getECMWFTempInterpData(xds, "sr",
+                                                             beforeI, afterI,
+                                                             frac)
+                    z_0M = _ECMWFRespampleData(z_0M, gt, proj, template_file=elev_file)
+                elif "fsr" in xds.variables:
+                    z_0M, gt, proj = _getECMWFTempInterpData(xds, "fsr",
+                                                             beforeI, afterI,
+                                                             frac)
+                    z_0M = _ECMWFRespampleData(z_0M, gt, proj, template_file=elev_file)
+
+                else:
+                    z_0M = np.full_like(ws, 0.25)
+                # Calculate wind speed at blending height.
+                data = calc_windspeed_blending_height(ws, z_0M, 100)
 
         elif field == "PA":
             sp, gt, proj = _getECMWFTempInterpData(xds, "sp",
