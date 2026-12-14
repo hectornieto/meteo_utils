@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meteo_utils"
-version = "2.2"
+version = "2.2.1"
 description = "Python methods for the automatic download and processing of ECMWF data relevant for evapotranspiration modelling."
 authors = [
     { name = "Héctor Nieto", email = "hector.nieto@csic.es" },
@@ -47,7 +47,7 @@ dependencies = ["cdsapi",
                 "xarray",
                 "rioxarray",
                 "radiative-transfer-models",
-                "pytseb",
+                "pytseb>=2.5.6",
                 "python-dms"
                 ]
 
